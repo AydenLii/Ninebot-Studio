@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>Ninebot Studio</string>
+	<key>CFBundleExecutable</key>
+	<string>Ninebot</string>
+	<key>CFBundleIdentifier</key>
+	<string>org.example.ninebotstudio</string>
+	<key>CFBundleName</key>
+	<string>Ninebot</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.4.0</string>
+	<key>CFBundleSupportedPlatforms</key>
+	<array>
+		<string>iPhoneOS</string>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>15</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>MinimumOSVersion</key>
+	<string>16.0</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>用蓝牙查找附近的九号车辆，并连接你选中的那辆。</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_nbstudio._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>连上仪表的 Wi-Fi 后，用来读取主题、换主题和发送固件。</string>
+	<key>UIDeviceFamily</key>
+	<array>
+		<integer>1</integer>
+	</array>
+	<key>UILaunchScreen</key>
+	<dict/>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+</dict>
+</plist>

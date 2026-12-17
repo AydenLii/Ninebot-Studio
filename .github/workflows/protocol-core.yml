@@ -1,0 +1,18 @@
+name: Offline protocol regression
+
+on:
+  push:
+    paths: ['App/**', 'Package.swift', 'Tests/**', '.github/workflows/protocol-core.yml']
+  pull_request:
+    paths: ['App/**', 'Package.swift', 'Tests/**', '.github/workflows/protocol-core.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  swift-core:
+    runs-on: ubuntu-latest
+    container: swift:6.0
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test

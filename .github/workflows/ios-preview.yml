@@ -1,0 +1,22 @@
+name: Public iOS preview
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check public files
+        run: |
+          if git ls-files | grep -Ei '\.(bin|ntm|apk|ipa|p12|cer|pem|key|mobileprovision|qemu|img|zip)$'; then
+            echo 'Firmware, signed applications, private signing files and archives must not be tracked.'
+            exit 1
+          fi
+      - name: Build iOS preview without signing
+        run: xcodebuild -project Ninebot.xcodeproj -scheme Ninebot -configuration Debug -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build
+      - name: Offline checks
+        run: bash test.sh
