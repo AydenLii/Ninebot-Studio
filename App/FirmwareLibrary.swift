@@ -248,8 +248,8 @@ extension FirmwareLibrary {
               summary:"旧版 MIOS · 不含小哈电量",size:4_157_087,
               digest:"61187cdf92924d143caefe75765c594297f892c66281cc9c59ebff5d23452858",category:.earlier),
         .init(file:"mios-tft-v1.4.0-xiaoha-lab.bin",title:"MIOS v1.4.0 小哈版",
-              summary:"小哈电量 · 停车绑定 · 信号防跳",size:4_181_694,
-              digest:"d5f3483868ef9d266c0c4b97a6110ad3bc22d9c10c2350ffdeb7536e59163cb9",category:.lab),
+              summary:"小哈电量 · 停车绑定 · 区分实时和历史电量",size:4_182_397,
+              digest:"19cca2b4a8e08c864a1d9b46982956bf3e17b4186738600e276379a29614e150",category:.lab),
         .init(file:"eva_system01.ntm",title:"EVA 战术蜂窝",
               summary:"仪表主题 · 不是固件",size:377_384,
               digest:"47f6f244526065359ea5bc022e020a531b33f977c7ac74720f11d3dd20080df0",category:.theme)
@@ -261,7 +261,8 @@ extension FirmwareLibrary {
 
     static func wifiWriteRestriction(digest:String)->String? {
         if let message=bundledPackage(digest:digest)?.writeRestriction {return message}
-        if digest.lowercased()=="dd8460d6fd4b529f1d2b2629f6bd9fa6c40029369a046068d432a0e66b8dbdb0" {
+        if ["dd8460d6fd4b529f1d2b2629f6bd9fa6c40029369a046068d432a0e66b8dbdb0",
+            "d5f3483868ef9d266c0c4b97a6110ad3bc22d9c10c2350ffdeb7536e59163cb9"].contains(digest.lowercased()) {
             return "这是较早的小哈仿真包。未验证实车，不建议刷写。"
         }
         return nil
