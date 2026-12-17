@@ -4,7 +4,7 @@
 
 **v0.4.0 · iOS 16+ · SwiftUI · [兼容性](Docs/COMPATIBILITY.md) · [MIT](LICENSE)**
 
-**下载和安装**：到 [Releases](https://github.com/AydenLii/Ninebot-Studio/releases) 下载未签名 IPA，按 [iOS 安装指南](Docs/INSTALL-IPA.md) 自行签名安装。也可以用 Xcode 从源码运行。Release 的未签名 IPA 内置 [11 份固件](Docs/BUILT-IN-FIRMWARE.md)。自行签名安装后，在「固件」页直接选用，也可以从 iPhone「文件」导入。源码构建版不内置固件。
+**下载和安装**：到 [Releases](https://github.com/AydenLii/Ninebot-Studio/releases) 下载未签名 IPA，按 [iOS 安装指南](Docs/INSTALL-IPA.md) 自行签名安装（Mac 用 Xcode；没有 Mac 可在 Windows 用 AltStore Classic）。也可以用 Xcode 从源码运行。Release 的未签名 IPA 内置 [11 份固件](Docs/BUILT-IN-FIRMWARE.md)。自行签名安装后，在「固件」页直接选用，也可以从 iPhone「文件」导入。源码构建版不内置固件。
 
 <p>
   <img src="Docs/media/firmware-library.png" width="240" alt="固件文件库，区分 MIOS 发布版、旧版和小哈仿真包">

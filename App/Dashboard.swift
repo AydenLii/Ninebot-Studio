@@ -161,15 +161,7 @@ struct SettingsPanel: View {
                             .foregroundStyle(testResults[i].1 ? Color.teal : .red)
                     }
                 }
-                Section("只读诊断") {
-                    ForEach(VehicleMetric.allCases) { metric in
-                        Button("查询："+metric.title) { metrics.refresh(car, fields:[metric]) }.disabled(!metrics.available(car))
-                        if let value=metrics.history.last[metric] {
-                            Text(value.rawHex+" · "+String(value.raw)+" · "+(value.value ?? "无效读数")).font(.caption.monospaced())
-                        }
-                        if let issue=metrics.issues[metric] { Text(issue).font(.caption).foregroundStyle(.secondary) }
-                    }
-                }
+                diagnosticsSection
                 Section("问题排查") {
                     Button("查看诊断报告") { showReport = true }
                     ShareLink(item:car.diagnosticReport) { Label("分享诊断报告（已隐藏敏感信息）",systemImage:"square.and.arrow.up") }
@@ -202,6 +194,50 @@ struct SettingsPanel: View {
                 Button("确认清除",role:.destructive) { car.forgetKeys(all:forgetAll) }
             }
         }
+    }
+
+    private var diagnosticsSection: some View {
+        Section("只读诊断") {
+            ForEach(VehicleMetric.allCases) { metric in
+                MetricDiagnosticActions(
+                    title: metric.title,
+                    reading: metrics.history.last[metric],
+                    issue: metrics.issues[metric],
+                    canRefresh: metrics.available(car)
+                ) {
+                    metrics.refresh(car, fields: [metric])
+                }
+            }
+        }
+    }
+}
+
+private struct MetricDiagnosticActions: View {
+    let title: String
+    let reading: VehicleReading?
+    let issue: String?
+    let canRefresh: Bool
+    let refresh: () -> Void
+
+    var body: some View {
+        Group {
+            Button("查询："+title, action: refresh)
+                .disabled(!canRefresh)
+            if let reading {
+                Text(Self.display(reading))
+                    .font(.caption.monospaced())
+            }
+            if let issue {
+                Text(issue)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private static func display(_ reading: VehicleReading) -> String {
+        let decoded = reading.value ?? "无效读数"
+        return "\(reading.rawHex) · \(reading.raw) · \(decoded)"
     }
 }
 
