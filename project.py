@@ -29,4 +29,10 @@ for path in sorted((set(glob('Resources/*.bin'))|set(glob('Resources/*.ntm')))-p
     ref=add('PBXFileReference',lastKnownFileType='file',path=path,sourceTree='<group>')
     group['children'].append(ref)
     resources['files'].append(add('PBXBuildFile',fileRef=ref))
+if 'Assets.xcassets' not in paths:
+    ref=add('PBXFileReference',lastKnownFileType='folder.assetcatalog',path='Assets.xcassets',sourceTree='<group>')
+    group['children'].append(ref)
+    resources['files'].append(add('PBXBuildFile',fileRef=ref))
+for config in objects[target['buildConfigurationList']]['buildConfigurations']:
+    objects[config]['buildSettings']['ASSETCATALOG_COMPILER_APPICON_NAME']='AppIcon'
 project.write_bytes(plistlib.dumps(p,sort_keys=False))

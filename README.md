@@ -1,3 +1,5 @@
+<img src="Assets.xcassets/AppIcon.appiconset/Ninebot.png" width="112" alt="Ninebot Studio">
+
 # Ninebot Studio
 
 面向部分九号电动两轮车 TFT 彩屏仪表的非官方 iOS 工具。连接车辆后可读取仪表与电池数据、管理仪表主题；固件和主题文件也可以在不连车时先检查。
