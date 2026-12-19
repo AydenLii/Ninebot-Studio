@@ -71,6 +71,16 @@ for kind in 0...5 {
 print("PASS scan, AP, OTA, window, resume, rejection, bad CRC, invalid ACK")
 let direct = try AccessPoint(Array("Demo".utf8),Array("12345678".utf8),[192,168,49,1])
 precondition(direct.ip=="192.168.49.1")
+for (bytes, expected): ([UInt8], String) in [
+    ([10,0,0,1], "10.0.0.1"), ([1,0,0,10], "10.0.0.1"),
+    ([172,16,1,1], "172.16.1.1"), ([1,1,31,172], "172.31.1.1")
+] {
+    let point = try AccessPoint(Array("Demo".utf8), Array("12345678".utf8), bytes)
+    precondition(point.ip == expected)
+}
+for bytes: [UInt8] in [[], [10], [172,32,0,1], [8,8,8,8], [192,168,0,255]] {
+    precondition((try? AccessPoint(Array("Demo".utf8), Array("12345678".utf8), bytes)) == nil)
+}
 let testPhone = LocalV4(ip:"192.168.49.33",mask:"255.255.255.0")
 precondition(testPhone.matches(direct.ip) && !testPhone.matches(ap.ip))
 precondition(!testPhone.matches("bad"))

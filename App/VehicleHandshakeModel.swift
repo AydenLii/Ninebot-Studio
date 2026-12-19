@@ -222,6 +222,7 @@ final class VehicleHandshakeModel: ObservableObject {
         reconnectInProgress = false
         themeTask?.cancel()
         point=nil
+        hotspotHint=""
         if !writing {channel?.close();channel=nil}
         isAuthenticated = false
         isPairing = false

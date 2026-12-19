@@ -22,10 +22,13 @@ struct AccessPoint {
         }
         ssid = try ascii(name)
         password = try ascii(key)
-        let a = address.starts(with:[192,168]) ? address : Array(address.reversed())
-        guard password.utf8.count == 8, a.count == 4,
-              a[0] == 10 || (a[0] == 192 && a[1] == 168) || (a[0] == 172 && (16...31).contains(a[1])),
-              a[3] != 0, a[3] != 255 else { throw TFTError("仪表未提供有效的局域网地址或密码") }
+        func isLocal(_ bytes: [UInt8]) -> Bool {
+            guard bytes.count == 4, bytes[3] != 0, bytes[3] != 255 else { return false }
+            return bytes[0] == 10 || bytes.starts(with: [192,168]) ||
+                   (bytes[0] == 172 && (16...31).contains(bytes[1]))
+        }
+        let a = isLocal(address) ? address : Array(address.reversed())
+        guard password.utf8.count == 8, isLocal(a) else { throw TFTError("仪表未提供有效的局域网地址或密码") }
         ip = a.map(String.init).joined(separator:".")
     }
 }

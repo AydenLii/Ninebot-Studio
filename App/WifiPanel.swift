@@ -10,15 +10,19 @@ extension VehicleHandshakeModel {
         guard let serial=identity?.serial,isAuthenticated,!modifyingVehicle else{return}
         channel?.close();channel=nil;point=nil;hotspotHint="正在打开仪表 Wi-Fi…";linking=true
         event("读取仪表热点 · "+String(serial.prefix(4)))
-        let ble=client, session=sessionID
+        let ble=client, session=sessionID, token=client.metricSessionToken
         Task {
             defer {linking=false}
             do {
-                let ap=try await Task.detached {try ble.wifiInfo()}.value
+                let ap=try await Task.detached {try ble.wifiInfo(session: token)}.value
                 guard identity?.serial==serial,isAuthenticated,sessionID==session else {throw TFTError("车辆连接已变化")}
                 point=ap
                 hotspotHint=""
                 event("已读取热点 · 仪表 \(ap.ip) · 请在系统设置中连接")
+            } catch let timeout as HotspotField.ReplyTimeout {
+                guard sessionID == session, isAuthenticated else { return }
+                hotspotHint=timeout.localizedDescription+"。请确认仪表已亮屏，再点一次“打开仪表 Wi-Fi”。"
+                event("热点读取失败 · "+timeout.localizedDescription+"，已重试一次")
             }catch{
                 if sessionID==session {hotspotHint="没能打开仪表 Wi-Fi。确认仪表仍亮着，再试一次。"}
                 event("热点读取失败 · "+error.localizedDescription)

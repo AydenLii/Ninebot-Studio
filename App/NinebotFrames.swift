@@ -105,6 +105,36 @@ public enum NinebotFrames {
         }
         return out
     }
+
+    public static let bleSafeWriteLimit = 20
+
+    /// Splits an encrypted wire frame into BLE ATT write chunks capped at 20 bytes
+    /// so peripherals with a 20-byte UART buffer never receive oversized writes
+    /// after an async MTU bump.
+    public static func bleWriteChunks(_ wire: [UInt8], maximumLength: Int) -> [[UInt8]] {
+        guard !wire.isEmpty else { return [] }
+        let limit = max(1, min(maximumLength, bleSafeWriteLimit))
+        var chunks: [[UInt8]] = []
+        var offset = 0
+        while offset < wire.count {
+            let end = min(offset + limit, wire.count)
+            chunks.append(Array(wire[offset..<end]))
+            offset = end
+        }
+        return chunks
+    }
+
+    /// Attempt plan for 0x5D authentication: `(useWithResponse, timeout)`.
+    public static func authAttempts(defaultWithoutResponse: Bool, supportsWithResponse: Bool) -> [(useWithResponse: Bool, timeout: TimeInterval)] {
+        if !defaultWithoutResponse {
+            return [(true, 3), (true, 3)]
+        }
+        var plan: [(Bool, TimeInterval)] = [(false, 3), (false, 3)]
+        if supportsWithResponse {
+            plan.append((true, 3))
+        }
+        return plan
+    }
 }
 
 /// `VehicleBleClient.handleNotification`'s frame reassembler.
@@ -144,4 +174,49 @@ public struct NinebotFrameBuffer {
 
     /// Bytes currently held back waiting for the rest of a frame.
     public var pendingByteCount: Int { buffer.count }
+}
+
+enum HotspotField: UInt8 {
+    case name = 0xe3, password = 0xeb, address = 0xef
+
+    var label: String {
+        switch self {
+        case .name: return "热点名称"
+        case .password: return "热点密码"
+        case .address: return "仪表地址"
+        }
+    }
+
+    var size: Int {
+        switch self {
+        case .name: return 16
+        case .password: return 8
+        case .address: return 4
+        }
+    }
+
+    var request: [UInt8] {
+        NinebotFrames.boardPlainFrame(board: NinebotFrames.boardTFT, command: 1,
+                                      index: rawValue, data: [UInt8(size)])
+    }
+
+    func accepts(_ frame: [UInt8]) -> Bool {
+        frame.count >= 7 && frame[3] == NinebotFrames.boardTFT &&
+        frame[4] == NinebotFrames.protocol2BTID && frame[5] == 4 && frame[6] == rawValue
+    }
+
+    // Only a missing reply is retryable. Transport and authentication errors propagate.
+    struct ReplyTimeout: LocalizedError {
+        let field: HotspotField
+        var errorDescription: String? { "读取\(field.label)超时" }
+    }
+
+    func read(log: (String) -> Void, attempt: () throws -> [UInt8]) throws -> [UInt8] {
+        do {
+            return try attempt()
+        } catch is ReplyTimeout {
+            log("读取\(label)超时，正在重试一次")
+            return try attempt()
+        }
+    }
 }

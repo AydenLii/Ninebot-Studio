@@ -88,6 +88,7 @@ public final class VehicleBleClient: NSObject {
     private var expectedTxUUID = CBUUID(string: "6e400002-b5a3-f393-e0a9-e50e24dcca9e")
     private var expectedRxUUID = CBUUID(string: "6e400003-b5a3-f393-e0a9-e50e24dcca9e")
     private var writeType: CBCharacteristicWriteType = .withResponse
+    private var supportsWriteWithResponse = false
 
     private var encryption: NinebotEncryption2?
     private var counter = 2
@@ -99,8 +100,9 @@ public final class VehicleBleClient: NSObject {
     private var otaInProgress = false
     private var metricWriteSession: Int?
     private let writeLock = NSLock()
-    private var writeCompletion: (() -> Void)?
-    private var poweredOn = false
+    private var writeCompletion: ((Error?) -> Void)?
+    private var pendingWriteType: CBCharacteristicWriteType?
+    private var deferredConnection: UUID?
     /// Set while the user intends to stay connected; a disconnect that arrives
     /// during the handshake must not be reported as a normal teardown.
     private var wantsConnection = false
@@ -168,6 +170,7 @@ public final class VehicleBleClient: NSObject {
             alternateService = nil
             rx = nil
             tx = nil
+            supportsWriteWithResponse = false
             deviceName = advertisedName ?? ""
         }
 
@@ -186,21 +189,37 @@ public final class VehicleBleClient: NSObject {
                 self.central.cancelPeripheralConnection(previous)
                 self.peripheral = nil
             }
-            guard self.poweredOn else {
-                self.dispatchFailure("请先开启系统蓝牙")
-                return
-            }
-            guard let target = self.central.retrievePeripherals(withIdentifiers: [identifier]).first else {
-                self.dispatchFailure("找不到该 BLE 设备，请重新扫描")
-                return
-            }
-            self.peripheral = target
-            target.delegate = self
-            self.central.connect(target, options: nil)
+            self.deferredConnection = identifier
+            self.connectWhenReady()
         }
     }
 
+    // The scanner and this client have separate CBCentralManagers.
+    private func connectWhenReady() {
+        guard let identifier = deferredConnection else { return }
+        switch central.state {
+        case .unknown, .resetting: return
+        case .poweredOn: break
+        default:
+            deferredConnection = nil
+            dispatchFailure(central.state == .unauthorized ? "请在系统设置中允许蓝牙权限" : "蓝牙不可用，请检查系统蓝牙")
+            return
+        }
+        deferredConnection = nil
+        guard let target = central.retrievePeripherals(withIdentifiers: [identifier]).first else {
+            dispatchFailure("找不到该 BLE 设备，请重新扫描")
+            return
+        }
+        peripheral = target
+        target.delegate = self
+        central.connect(target, options: nil)
+    }
+
     public func disconnect() {
+        disconnect(reason: "已断开车辆连接")
+    }
+
+    private func disconnect(reason: String) {
         stateQueue.async {
             self.wantsConnection = false
             self.handshakeToken += 1
@@ -216,13 +235,15 @@ public final class VehicleBleClient: NSObject {
             self.pendingServiceDiscoveries = 0
         }
         cbQueue.async {
+            self.deferredConnection = nil
             if let peripheral = self.peripheral {
                 self.central.cancelPeripheralConnection(peripheral)
             }
             self.tx = nil
             self.rx = nil
+            self.supportsWriteWithResponse = false
         }
-        listener?.onDisconnected("已断开车辆连接")
+        listener?.onDisconnected(reason)
     }
 
     public func close() {
@@ -238,7 +259,7 @@ public final class VehicleBleClient: NSObject {
             plain: plain,
             initial: true,
             predicate: { $0.count >= 37 && $0[3] == 0x04 && $0[5] == 0x5B },
-            timeout: 6
+            timeout: 4
         ) { result in
             switch result {
             case .failure(let error):
@@ -265,6 +286,8 @@ public final class VehicleBleClient: NSObject {
                     self.authParameter = auth
                     self.serialBytes = serialBytes
                     self.serial = serial
+                    self.counter = 2
+                    self.highestReceived = -1
                     return true
                 }
                 guard accepted else { completion(.failure(Failure.message("车辆会话已更换"))); return }
@@ -306,7 +329,7 @@ public final class VehicleBleClient: NSObject {
         do {
             try stateQueue.sync {
                 try self.encryption?.establish(password16: key16, auth16: identity.authParameter)
-                self.counter = 2
+                self.counter = max(2, self.counter)
                 self.highestReceived = -1
             }
         } catch {
@@ -340,7 +363,7 @@ public final class VehicleBleClient: NSObject {
             do {
                 try self.stateQueue.sync {
                     try self.encryption?.establish(password16: Array(secret[0..<16]), auth16: identity.authParameter)
-                    self.counter = 2
+                    self.counter = max(2, self.counter)
                     self.highestReceived = -1
                 }
             } catch {
@@ -421,14 +444,45 @@ public final class VehicleBleClient: NSObject {
     }
 
     private func authenticate(serialBytes: [UInt8], completion: @escaping (Result<Void, Error>) -> Void) {
+        let token = stateQueue.sync { handshakeToken }
+        let (defaultWithoutResponse, allowWithResponse) = cbQueue.sync {
+            (writeType == .withoutResponse, supportsWriteWithResponse)
+        }
+        let plan = NinebotFrames.authAttempts(
+            defaultWithoutResponse: defaultWithoutResponse,
+            supportsWithResponse: allowWithResponse
+        )
+        authenticate(serialBytes: serialBytes, token: token, plan: plan, index: 0, completion: completion)
+    }
+
+    private func authenticate(
+        serialBytes: [UInt8],
+        token: Int,
+        plan: [(useWithResponse: Bool, timeout: TimeInterval)],
+        index: Int,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
+        let attempt = plan[index]
+        let preferredWriteType: CBCharacteristicWriteType = attempt.useWithResponse ? .withResponse : .withoutResponse
         performRequest(
             plain: NinebotFrames.boardPlainFrame(board: 0x04, command: 0x5D, index: 0, data: serialBytes),
             initial: false,
             predicate: { $0.count >= 7 && $0[3] == 0x04 && $0[5] == 0x5D },
-            timeout: 6
+            timeout: attempt.timeout,
+            disconnectOnTimeout: false,
+            preferredWriteType: preferredWriteType
         ) { result in
             switch result {
             case .failure(let error):
+                if case Failure.timeout = error,
+                   index + 1 < plan.count,
+                   self.stateQueue.sync(execute: { self.handshakeToken == token && self.wantsConnection }) {
+                    let next = plan[index + 1]
+                    let modeNote = next.useWithResponse && !attempt.useWithResponse ? "，改用有应答写入" : ""
+                    self.listener?.onLog("0x5D 认证无应答，正在重试（\(index + 2)/\(plan.count)\(modeNote)）")
+                    self.authenticate(serialBytes: serialBytes, token: token, plan: plan, index: index + 1, completion: completion)
+                    return
+                }
                 completion(.failure(error))
             case .success(let frame):
                 guard frame.count >= 7, frame[6] == 1 else {
@@ -450,6 +504,7 @@ public final class VehicleBleClient: NSObject {
         let predicate: ([UInt8]) -> Bool
         let timeout: TimeInterval
         var interim: (([UInt8]) -> Void)?
+        var hotspot: HotspotField?
     }
 
     private final class PendingBox {
@@ -470,6 +525,9 @@ public final class VehicleBleClient: NSObject {
         timeout: TimeInterval,
         expectedMetricToken: Int? = nil,
         metricWrite: Bool = false,
+        hotspot: HotspotField? = nil,
+        disconnectOnTimeout: Bool = true,
+        preferredWriteType: CBCharacteristicWriteType? = nil,
         interim: (([UInt8]) -> Void)? = nil,
         completion: @escaping (Result<[UInt8], Error>) -> Void
     ) {
@@ -493,9 +551,9 @@ public final class VehicleBleClient: NSObject {
 
             do {
                 if initial {
-                    try self.sendInitialLocked(plain)
+                    try self.sendInitialLocked(plain, preferredWriteType: preferredWriteType)
                 } else {
-                    try self.sendEncryptedLocked(plain)
+                    try self.sendEncryptedLocked(plain, preferredWriteType: preferredWriteType)
                 }
             } catch {
                 self.pending = nil
@@ -506,14 +564,21 @@ public final class VehicleBleClient: NSObject {
             self.stateQueue.asyncAfter(deadline: .now() + timeout) {
                 guard let pending = self.pending, pending.id == id else { return }
                 self.pending = nil
+                if let hotspot {
+                    self.deliver(.failure(HotspotField.ReplyTimeout(field: hotspot)), to: pending.box.completion)
+                    return
+                }
                 self.deliver(.failure(Failure.timeout), to: pending.box.completion)
+                // PRE_COMM, authentication, and metric queries handle timeout recovery
+                // without tearing down the GATT connection.
+                if pending.initial || !disconnectOnTimeout || expectedMetricToken != nil { return }
                 self.authenticated = false
                 self.dispatchFailure("车辆响应超时，已断开连接")
             }
         }
     }
 
-    private func perform(_ request: StateRequest) throws -> [UInt8] {
+    private func perform(_ request: StateRequest, session: Int? = nil) throws -> [UInt8] {
         let semaphore = DispatchSemaphore(value: 0)
         let box = ResultBox()
         performRequest(
@@ -521,6 +586,8 @@ public final class VehicleBleClient: NSObject {
             initial: request.initial,
             predicate: request.predicate,
             timeout: request.timeout,
+            expectedMetricToken: session,
+            hotspot: request.hotspot,
             interim: request.interim
         ) { result in
             box.set(result)
@@ -563,6 +630,8 @@ public final class VehicleBleClient: NSObject {
                 self.deliver(.success(plain), to: pending.box.completion)
             } else if let interim = pending.box.interim {
                 interim(plain)
+            } else {
+                listener?.onLog("收到未匹配帧 src=0x\(String(plain[3], radix: 16)) dst=0x\(String(plain[4], radix: 16)) cmd=0x\(String(plain[5], radix: 16)) idx=0x\(String(plain[6], radix: 16)) len=\(plain[2])")
             }
         } catch {
             // Java lets the throw escape `handleNotification`, which calls
@@ -588,19 +657,19 @@ public final class VehicleBleClient: NSObject {
 
     // MARK: - Sending
 
-    private func sendInitialLocked(_ plain: [UInt8]) throws {
+    private func sendInitialLocked(_ plain: [UInt8], preferredWriteType: CBCharacteristicWriteType? = nil) throws {
         guard let encryption else { throw Failure.message("Encryption2 未初始化") }
         let wire = try encryption.encryptInitial(plain)
-        try writeWire(wire, wait: 1.5)
+        try writeWire(wire, wait: 1.5, preferredWriteType: preferredWriteType)
     }
 
-    private func sendEncryptedLocked(_ plain: [UInt8]) throws {
+    private func sendEncryptedLocked(_ plain: [UInt8], preferredWriteType: CBCharacteristicWriteType? = nil) throws {
         guard let encryption else { throw Failure.message("Encryption2 未初始化") }
         let value = counter
         guard value <= 0xFFFF else { throw Failure.message("Encryption2 计数器已用尽") }
         counter += 1
         let wire = try encryption.encryptFrame(counter: value, plainFrame: plain)
-        try writeWire(wire, wait: 1.5)
+        try writeWire(wire, wait: 1.5, preferredWriteType: preferredWriteType)
     }
 
     private func sendEncryptedNoWait(_ plain: [UInt8], wait: TimeInterval) throws {
@@ -630,47 +699,64 @@ public final class VehicleBleClient: NSObject {
     /// controller, so — like the dashboard client — this honours
     /// `canSendWriteWithoutResponse` and waits for `peripheralIsReady(toSend…)`
     /// instead of assuming the buffer is free.
-    private func writeWire(_ wire: [UInt8], wait: TimeInterval) throws {
+    private func writeWire(
+        _ wire: [UInt8],
+        wait: TimeInterval,
+        preferredWriteType: CBCharacteristicWriteType? = nil
+    ) throws {
         try writeQueue.sync {
             guard let peripheral, let tx else {
                 throw Failure.message("蓝牙写入通道不可用")
             }
-            let type = writeType
-            let maxLength = max(1, peripheral.maximumWriteValueLength(for: type))
-            var offset = 0
+            let type = preferredWriteType ?? writeType
+            let chunks = NinebotFrames.bleWriteChunks(
+                wire,
+                maximumLength: peripheral.maximumWriteValueLength(for: type)
+            )
 
-            while offset < wire.count {
-                let count = min(maxLength, wire.count - offset)
-                let chunk = Data(wire[offset..<(offset + count)])
-                offset += count
+            for (index, bytes) in chunks.enumerated() {
+                let chunk = Data(bytes)
 
                 if type == .withoutResponse {
                     if !peripheral.canSendWriteWithoutResponse {
                         listener?.onLog("写缓冲已满，等待 peripheralIsReady")
                         let ready = DispatchSemaphore(value: 0)
                         writeLock.lock()
-                        writeCompletion = { ready.signal() }
+                        pendingWriteType = .withoutResponse
+                        writeCompletion = { _ in ready.signal() }
                         writeLock.unlock()
-                        _ = ready.wait(timeout: .now() + 2)
-                        writeLock.lock(); writeCompletion = nil; writeLock.unlock()
+                        if !peripheral.canSendWriteWithoutResponse { _ = ready.wait(timeout: .now() + 2) }
+                        writeLock.lock(); writeCompletion = nil; pendingWriteType = nil; writeLock.unlock()
                     }
                     let ready = peripheral.canSendWriteWithoutResponse
+                    guard ready else { throw Failure.message("蓝牙发送缓冲区仍满，已停止发送") }
                     peripheral.writeValue(chunk, for: tx, type: .withoutResponse)
-                    listener?.onLog("TX \(chunk.count)B withoutResponse ready=\(ready)")
+                    listener?.onLog("TX \(chunk.count)B noResponse ready=\(ready)")
+                    if index + 1 < chunks.count {
+                        Thread.sleep(forTimeInterval: NinebotFrames.tftSmallPacketInterval)
+                    }
                     continue
                 }
 
                 let semaphore = DispatchSemaphore(value: 0)
+                let result = ResultBox()
                 writeLock.lock()
-                writeCompletion = { semaphore.signal() }
+                pendingWriteType = type
+                writeCompletion = { error in
+                    if let error { result.set(.failure(error)) }
+                    else { result.set(.success([])) }
+                    semaphore.signal()
+                }
                 writeLock.unlock()
                 peripheral.writeValue(chunk, for: tx, type: type)
+                listener?.onLog("TX \(chunk.count)B response")
                 if semaphore.wait(timeout: .now() + max(wait, 3)) == .timedOut {
-                    writeLock.lock(); writeCompletion = nil; writeLock.unlock()
+                    writeLock.lock(); writeCompletion = nil; pendingWriteType = nil; writeLock.unlock()
                     listener?.onLog("GATT write 无回调（\(Int(max(wait, 3)))s）")
                     throw Failure.timeout
                 }
-                writeLock.lock(); writeCompletion = nil; writeLock.unlock()
+                guard let reply = result.get() else { throw Failure.timeout }
+                _ = try reply.get()
             }
         }
     }
@@ -715,8 +801,7 @@ public final class VehicleBleClient: NSObject {
 
     private func dispatchFailure(_ message: String) {
         listener?.onLog(message)
-        disconnect()
-        listener?.onDisconnected(message)
+        disconnect(reason: message)
     }
 
     private final class ResultBox: @unchecked Sendable {
@@ -737,7 +822,7 @@ public final class VehicleBleClient: NSObject {
 
 extension VehicleBleClient: CBCentralManagerDelegate {
     public func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        poweredOn = central.state == .poweredOn
+        if deferredConnection != nil { connectWhenReady(); return }
         switch central.state {
         case .poweredOn: listener?.onLog("蓝牙已就绪")
         case .unauthorized: listener?.onStatus("蓝牙权限被拒绝，请在系统设置中允许")
@@ -748,6 +833,8 @@ extension VehicleBleClient: CBCentralManagerDelegate {
     }
 
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard self.peripheral === peripheral else { return }
+        superseded.remove(peripheral.identifier)
         listener?.onLog("GATT 已连接 \(peripheral.identifier.uuidString.prefix(8)) maxWrite=\(peripheral.maximumWriteValueLength(for: .withoutResponse))B")
         listener?.onStatus("GATT 已连接，正在发现服务…")
         peripheral.delegate = self
@@ -776,7 +863,7 @@ extension VehicleBleClient: CBCentralManagerDelegate {
         if superseded.remove(peripheral.identifier) != nil { return }
         // Only the current peripheral matters; a stale one (replaced by a new
         // connect) must not clear the live link.
-        guard self.peripheral == nil || self.peripheral == peripheral else { return }
+        guard self.peripheral === peripheral else { return }
         tx = nil
         rx = nil
         self.peripheral = nil
@@ -787,15 +874,15 @@ extension VehicleBleClient: CBCentralManagerDelegate {
             self.metricWriteSession = nil
             self.failPendingLocked(Failure.message("车辆蓝牙已断开"))
         }
-        if wants {
-            listener?.onStatus("车辆断开：\(error?.localizedDescription ?? "链路中断")")
-        }
+        guard wants else { return }
+        listener?.onStatus("车辆断开：\(error?.localizedDescription ?? "链路中断")")
         listener?.onDisconnected(error?.localizedDescription ?? "车辆蓝牙已断开")
     }
 }
 
 extension VehicleBleClient: CBPeripheralDelegate {
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard self.peripheral === peripheral else { return }
         let inventory = (peripheral.services ?? []).map { $0.uuid.uuidString }.joined(separator: ",")
         listener?.onLog("服务发现完成：[\(inventory)]")
         if let error {
@@ -846,6 +933,7 @@ extension VehicleBleClient: CBPeripheralDelegate {
         didDiscoverCharacteristicsFor service: CBService,
         error: Error?
     ) {
+        guard self.peripheral === peripheral else { return }
         guard service.uuid == primaryServiceUUID else {
             listener?.onLog("忽略其他服务 \(service.uuid.uuidString)")
             return
@@ -864,6 +952,7 @@ extension VehicleBleClient: CBPeripheralDelegate {
         }
 
         tx = write
+        supportsWriteWithResponse = write.properties.contains(.write)
         // Android: PROPERTY_WRITE_NO_RESPONSE present → WRITE_TYPE_NO_RESPONSE.
         writeType = write.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
         listener?.onLog("tx properties=0x\(String(write.properties.rawValue, radix: 16)) rx properties=0x\(String(notify.properties.rawValue, radix: 16)) writeType=\(writeType == .withoutResponse ? "noResponse" : "response")")
@@ -894,6 +983,7 @@ extension VehicleBleClient: CBPeripheralDelegate {
         didUpdateNotificationStateFor characteristic: CBCharacteristic,
         error: Error?
     ) {
+        guard self.peripheral === peripheral else { return }
         let detail = error?.localizedDescription ?? "无"
         listener?.onLog("通知状态 \(characteristic.uuid.uuidString) notifying=\(characteristic.isNotifying) err=\(detail)")
         guard receiveChars.contains(where: { $0 === characteristic }) else { return }
@@ -951,16 +1041,18 @@ extension VehicleBleClient: CBPeripheralDelegate {
                     self.dispatchFailure(error.localizedDescription)
                     return
                 }
-                guard attempt < 3 else {
+                guard attempt < 2 else {
                     // Both services advertise 6E400001 on this vehicle; if the
                     // preferred one never answers, try the other once before
                     // giving up on the link.
-                    if self.switchToAlternateService() { return }
-                    self.dispatchFailure(error.localizedDescription)
+                    self.cbQueue.async {
+                        guard self.stateQueue.sync(execute: { self.handshakeToken == token && self.wantsConnection }) else { return }
+                        if !self.switchToAlternateService() { self.dispatchFailure(error.localizedDescription) }
+                    }
                     return
                 }
-                self.listener?.onLog("0x5B 无应答，3 秒后重试（\(attempt)/3）")
-                self.callbackQueue.asyncAfter(deadline: .now() + 3) {
+                self.listener?.onLog("0x5B 无应答，1 秒后重试（\(attempt)/2）")
+                self.callbackQueue.asyncAfter(deadline: .now() + 1) {
                     guard self.stateQueue.sync(execute:{ self.handshakeToken == token }) else { return }
                     self.precomm(attempt: attempt + 1, token: token)
                 }
@@ -990,13 +1082,18 @@ extension VehicleBleClient: CBPeripheralDelegate {
         didUpdateValueFor characteristic: CBCharacteristic,
         error: Error?
     ) {
+        guard self.peripheral === peripheral, receiveChars.contains(where: { $0 === characteristic }) else { return }
         guard error == nil, let value = characteristic.value else {
             listener?.onLog("RX 读取失败：\(error?.localizedDescription ?? "无值")")
             return
         }
         let bytes = [UInt8](value)
-        listener?.onLog("RX \(bytes.count)B @\(characteristic.uuid.uuidString.prefix(8)) \(bytes.map { String(format: "%02x", $0) }.joined())")
+        let charPrefix = String(characteristic.uuid.uuidString.prefix(8))
+        listener?.onLog("RX \(bytes.count)B @\(charPrefix) \(bytes.map { String(format: "%02x", $0) }.joined())")
         stateQueue.async {
+            if !self.authenticated {
+                self.listener?.onLog("RX通知 \(bytes.count)B @\(charPrefix)")
+            }
             let frames = self.parser.append(bytes)
             for frame in frames {
                 self.dispatchLocked(frame)
@@ -1005,11 +1102,14 @@ extension VehicleBleClient: CBPeripheralDelegate {
     }
 
     public func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        guard self.peripheral === peripheral else { return }
         writeLock.lock()
+        guard pendingWriteType == .withoutResponse else { writeLock.unlock(); return }
         let completion = writeCompletion
         writeCompletion = nil
+        pendingWriteType = nil
         writeLock.unlock()
-        completion?()
+        completion?(nil)
     }
 
     public func peripheral(
@@ -1017,11 +1117,14 @@ extension VehicleBleClient: CBPeripheralDelegate {
         didWriteValueFor characteristic: CBCharacteristic,
         error: Error?
     ) {
+        guard self.peripheral === peripheral, tx === characteristic else { return }
         writeLock.lock()
+        guard pendingWriteType == .withResponse else { writeLock.unlock(); return }
         let completion = writeCompletion
         writeCompletion = nil
+        pendingWriteType = nil
         writeLock.unlock()
-        completion?()
+        completion?(error)
     }
 }
 
@@ -1037,16 +1140,16 @@ private enum MD5Bridge {
 }
 
 extension VehicleBleClient {
-    func wifiInfo() throws -> AccessPoint {
-        func read(_ reg:UInt8,_ size:UInt8) throws -> [UInt8] {
-            guard isAuthenticated else {throw TFTError("请先认证车辆")}
-            let packet = NinebotFrames.boardPlainFrame(board:0x23,command:1,index:reg,data:[size])
-            let frame = try perform(StateRequest(plain:packet,initial:false,predicate: {
-                $0.count >= 7 && $0[3]==0x23 && $0[4]==0x3e && $0[5]==4 && $0[6]==reg
-            },timeout:4))
-            return Array(frame.dropFirst(7).prefix(Int(size)))
+    func wifiInfo(session: Int) throws -> AccessPoint {
+        func read(_ field: HotspotField) throws -> [UInt8] {
+            let request = StateRequest(plain: field.request, initial: false,
+                                       predicate: field.accepts, timeout: 4, hotspot: field)
+            let frame = try field.read(log: { self.listener?.onLog($0) }) {
+                try perform(request, session: session)
+            }
+            return Array(frame.dropFirst(7).prefix(field.size))
         }
-        return try AccessPoint(read(0xe3,16),read(0xeb,8),read(0xef,4))
+        return try AccessPoint(read(.name), read(.password), read(.address))
     }
 }
 
@@ -1060,11 +1163,19 @@ extension VehicleBleClient {
     }
 
     private func readMetric(_ metric: VehicleMetric, session: Int, forWrite: Bool,
+                            retriedTimeout: Bool = false,
                             completion: @escaping (Result<VehicleReading, Error>) -> Void) {
         performRequest(plain: metric.request, initial: false, predicate: metric.accepts,
                        timeout: 4, expectedMetricToken: session, metricWrite: forWrite) { [weak self] result in
             guard let self, self.metricSessionToken == session else {
                 completion(.failure(Failure.message("车辆会话已更换")))
+                return
+            }
+            if case .failure(let error) = result,
+               case Failure.timeout = error,
+               !forWrite, !retriedTimeout, self.isAuthenticated {
+                self.listener?.onLog("读取\(metric.title)超时，正在重试一次")
+                self.readMetric(metric, session: session, forWrite: false, retriedTimeout: true, completion: completion)
                 return
             }
             completion(result.flatMap { frame in
